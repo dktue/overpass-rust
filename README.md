@@ -6,8 +6,42 @@
 
 overpass-rust is a reimplementation of the [Overpass API](https://wiki.openstreetmap.org/wiki/Overpass_API)
 in Rust. It answers queries on current OpenStreetMap data and gives the same answers as Overpass API
-0.7.62, so Overpass Turbo, QGIS, OSMnx, overpy and other clients work with it without changes. It
-serves the planet queries of [overpass.ch](https://overpass.ch).
+0.7.62, so Overpass Turbo, QGIS, OSMnx, overpy and other clients work with it without changes.
+Upstream serves the planet queries of [overpass.ch](https://overpass.ch).
+
+## This fork
+
+This is a fork of [cdutsov/overpass-rust](https://github.com/cdutsov/overpass-rust) that makes
+importing much faster and queries faster, with the same query answers. On one server (AMD EPYC
+9454P, 48 cores / 96 threads, 503 GB RAM, two NVMe disks in RAID1), compared with upstream at
+`988250a`:
+
+| | upstream | this fork |
+|---|---|---|
+| Germany: import and areas | 14 min 52 s | **22 s** (in memory), 45 s (`--memory 1024`) |
+| Planet: import and areas | not measured | **about 6 min 15 s** |
+| Germany: peak temporary disk, `--memory 1024` | 18.5 GB | 13.6 GB |
+| Germany: peak memory, `--memory 1024` | 10.6 GB | 6.4 GB |
+| Germany: database | 10.0 GB | 10.9 GB |
+| Query mix, average response time | 13.7 ms | **8.5 ms** |
+| Query mix, throughput with 96 clients | 1,949 queries/s | **3,686 queries/s** |
+| Benchmark queries, sum | 1.86 s | 1.09 s |
+
+The query mix is typical public queries (Overpass Turbo and wiki examples, OSMnx, QuickOSM,
+JOSM) on the Germany extract. The answers of the API test suite are unchanged.
+
+- **Import:** with enough memory (about twice the PBF file plus a few GB), a sorted PBF file is
+  read on all threads into memory and written to the database in one pass per element type; the
+  areas are built on idle threads meanwhile. With less memory, sorting and merging run in parallel
+  and temporary files are compressed with zstd. The planet took 422 GB of memory and 205 GB of disk
+  at its peak; its database is 204 GB.
+- **Queries:** elements are stored in 4 KiB chunks, tag filters are decided once per chunk
+  dictionary, nodes are looked up by region, `newer`/`user`/`uid` on small regions read the meta
+  data first, and answers go to the HTTP body without a copy.
+- **Storage format 2:** databases of upstream are refused with a hint; `overpass migrate`
+  converts them once, history data included.
+
+The comparisons in the sections below were made by upstream, with upstream versions.
 
 On the same hardware and full-planet data, the median response time was **5 ms with overpass-rust**
 and **650 ms with Overpass API 0.7.62.11**. See the [benchmark and method](#speed-on-the-planet).
@@ -90,7 +124,7 @@ overpass-rust does not need a dispatcher. The quickest answers of overpass-rust 
 </picture>
 
 The sizes include metadata and areas and exclude history. A smaller database lets more of it fit in
-the operating system page cache. Element chunks are packed around a 16 KiB target and compressed
+the operating system page cache. Element chunks are packed into 4 KiB (16 KiB in upstream) and compressed
 with LZ4 when it saves space. Coordinates are stored in columns, and tags share a dictionary within
 each chunk. Index entries use delta encoding, which stores differences between successive values.
 
