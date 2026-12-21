@@ -26,9 +26,3 @@ Modified from Overpass API 0.7.62 from 30 October 2026 on:
     src/exec/query.rs        statements/around.cc, statements/polygon_query.cc
 - docs/spec/ describes behaviour extracted from the C++ sources, and the rest
   of the program follows those specs.
-
-Logo
-----
-
-The logo of https://overpass.ch (logo.png) is not part of the program and is
-not under the licence above. All rights reserved.

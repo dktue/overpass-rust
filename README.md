@@ -1,7 +1,3 @@
-<p align="center">
-  <a href="https://overpass.ch"><img src="logo.png" alt="overpass.ch" width="209"></a>
-</p>
-
 # overpass-rust
 
 overpass-rust is a reimplementation of the [Overpass API](https://wiki.openstreetmap.org/wiki/Overpass_API)
@@ -41,17 +37,18 @@ JOSM) on the Germany extract. The answers of the API test suite are unchanged.
 - **Storage format 2:** databases of upstream are refused with a hint; `overpass migrate`
   converts them once, history data included.
 
-The comparisons in the sections below were made by upstream, with upstream versions.
-
-On the same hardware and full-planet data, the median response time was **5 ms with overpass-rust**
-and **650 ms with Overpass API 0.7.62.11**. See the [benchmark and method](#speed-on-the-planet).
+**The comparisons with Overpass API below were measured by upstream, with upstream versions 0.1.0
+to 0.3.4, not with this fork.** This fork was compared only with upstream (table above). On the
+same hardware and full-planet data, upstream measured a median response time of **5 ms with
+overpass-rust** and **650 ms with Overpass API 0.7.62.11**. See the
+[benchmark and method](#speed-on-the-planet-upstream-measurement).
 
 overpass-rust supports Overpass QL, including areas and evaluators. Import a full-history
 file with `overpass import --history` to run `[date:]`, `[diff:]` and `[adiff:]`.
 XML input supports the date and diff settings. Use Overpass QL for timeline, retro, compare
 and changed. The `out:popup`, `out:custom` and `local` features are unavailable.
 
-## Speed on the planet
+## Speed on the planet (upstream measurement)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/response-times-dark.png">
@@ -61,12 +58,12 @@ and changed. The `out:popup`, `out:custom` and `local` features are unavailable.
 Under one second, overpass-rust finished **99.7%** of matching responses and Overpass API
 finished **76.6%**.
 
-### How we measured
+### How upstream measured
 
 The comparison ran from 28 November to 4 December 2026 on an AMD Ryzen 9 3900 with 128 GB of RAM
 and NVMe disks. It covered overpass-rust 0.3.3 and 0.3.4 against Overpass API 0.7.62.11, with
 full-planet data on both engines. overpass-rust answered each query first, then Overpass API ran the
-same query. We measured the elapsed time from request start through the last byte of the response.
+same query. Upstream measured the elapsed time from request start through the last byte of the response.
 The Overpass API timing includes reading and hashing the replayed response. The comparison includes
 successful responses that matched after normalizing generator and timestamp fields.
 
@@ -79,9 +76,9 @@ successful responses that matched after normalizing generator and timestamp fiel
   including requests that overlapped. The sums were 92 h 34 min for Overpass API and 1 h 55 min
   for overpass-rust.
 
-### Benchmarks on smaller datasets
+### Benchmarks on smaller datasets (upstream measurement)
 
-overpass-rust was also compared with Overpass API on smaller data. Each test used different
+Upstream also compared overpass-rust with Overpass API on smaller data. Each test used different
 queries, so the rows can be compared only roughly.
 
 | Data | Measure | overpass-rust faster by |
@@ -152,7 +149,7 @@ overpass-rust works out which cells the area covers and reads only those. Within
 decoding, geometry tests, output and scans of the tag index run on up to 8 threads, while Overpass
 API uses one thread per query.
 
-The releases since the first public one made many queries faster ([CHANGELOG.md](CHANGELOG.md)).
+The upstream releases since the first public one made many queries faster ([CHANGELOG.md](CHANGELOG.md)).
 Since 0.2.0, the cells of a large country are worked out in one pass
 over the grid, which takes 0.05 s for Russia (4.6 s before), and to find the relations in an area,
 overpass-rust reads only the members stored near the area. Since 0.2.1, a statement like
