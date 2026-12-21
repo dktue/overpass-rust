@@ -129,6 +129,25 @@ Databases use storage format 2. A database written by upstream or an older versi
 a hint; convert it once with `overpass --db data/db migrate` (in place, or `--out DIR` for a copy).
 This also converts history (attic) data.
 
+## Contributing
+
+The goal of this fork is the fastest Overpass there is, with the least memory and disk. Pull
+requests that get closer to it are welcome: faster imports, updates or queries, less memory, a
+smaller database, or new benchmarks and test cases.
+
+- **The answers must not change.** A change may make overpass-rust faster or smaller, but every
+  query must give the same output as before. `cargo test` must pass.
+- **Show the numbers.** Measure before and after on the same machine, and name the data (for
+  example a Geofabrik extract or the planet), the hardware and the command. Gains that show only on
+  small data are welcome too, if they do not slow down large data.
+- **Discuss big changes first.** For a change of the storage format or of the overall design, open
+  an issue first. A new storage format needs a way to convert existing databases
+  (`overpass migrate`).
+- **Linux comes first.** Fast paths may be Linux-only, but the program must still build elsewhere.
+
+By contributing, you agree that your contribution is licensed under the AGPL, version 3 or later,
+like the rest of the program.
+
 ## Licence
 
 overpass-rust is licensed under the GNU Affero General Public License, version 3 or later
