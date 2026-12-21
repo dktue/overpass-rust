@@ -4,6 +4,37 @@ The changes in each release of overpass-rust, newest first. "Overpass API"
 here means the C++ server, version 0.7.62, whose answers overpass-rust
 reproduces.
 
+## Unreleased
+
+### Faster
+
+- Bulk import is about 20 times faster (Germany: 14:22 to 41 s) and needs a
+  third less memory and a quarter less temporary disk. Sorting, merging and
+  chunk packing run in parallel; temporary runs are zstd-compressed. The
+  planet imports in under 15 minutes with `--memory 16384` (19 GB peak
+  memory, 270 GB peak disk for a 204 GB database) on a 96-thread server, and
+  `make-areas` takes 1.5 minutes.
+- With a memory budget of about twice the file, a sorted PBF file is imported
+  in memory on all threads (Linux). The planet is ready in about 6 minutes,
+  areas included (422 GB peak memory, 205 GB peak disk, 96 threads); Germany
+  takes 22 s. The database is the same as with the import through temporary
+  files.
+- Queries answer in about 0.6 times the time and serve about 1.9 times the
+  requests per second on a typical public query mix. Elements are stored in
+  4 KiB chunks, dense node lookups read by region, tag filters are decided
+  once per chunk dictionary, `newer`/`user`/`uid` over small regions read the
+  meta columns first, and output is handed to the HTTP body without a copy.
+
+### Changed
+
+- Storage format 2: meta data is aligned with the element chunks. Older
+  databases are refused with a hint; `overpass migrate` converts them,
+  including history data.
+- An import into an empty database builds the areas too; `import --areas no`
+  skips them. `make-areas` still rebuilds them later.
+- `serve --spool-mem` limits the memory used for answers waiting for slow
+  clients (default 1 GiB).
+
 ## 0.3.6 (2026-12-10)
 
 - Databases imported with history answer date, diff, augmented diff, timeline, retro and changed queries. Docker uses `OVERPASS_HISTORY=yes` to import a history file. The same image also serves current-data databases.

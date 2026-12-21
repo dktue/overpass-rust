@@ -164,6 +164,21 @@ For a server that stays up to date, run `serve` and `replicate` at the same time
 from time to time to rebuild the areas. `overpass <command> --help` lists the options of each
 command.
 
+An import into an empty database builds the areas as well (`import --areas no` skips them). On
+Linux, a PBF file sorted by type and id (the planet and the usual extracts are) is imported in
+memory when `--memory` (in MiB) holds about twice the file plus a few GB; otherwise the import
+sorts through temporary files. On a 96-thread server with 503 GB of RAM, the planet with
+`--memory 400000` was ready, areas included, in about 6 minutes, with 422 GB peak memory and
+205 GB peak disk.
+
+Answers for slow clients wait in memory up to `serve --spool-mem` bytes over all queries (default
+1 GiB; each query keeps its first 1 MiB in memory anyway) and go to a spool file beyond that, up to
+`--spool-max` bytes.
+
+Databases use storage format 2. A database written by an older version is refused with a hint;
+convert it once with `overpass --db data/db migrate` (in place, or `--out DIR` for a copy). This
+also converts history (attic) data.
+
 ## Licence
 
 overpass-rust is licensed under the GNU Affero General Public License, version 3 or later
