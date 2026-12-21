@@ -2342,13 +2342,19 @@ pub fn decode_attic_at<T: AtticBody>(value: &[u8], pick: Pick, at: Stamp, with_t
                 if flags & A_ELEM == 0 {
                     continue;
                 }
+                if i + 1 == n && expires <= at {
+                    // The last state of this record has already ended.
+                    break;
+                }
                 sr.body()?;
                 if flags & A_SAME_TAGS == 0 {
                     own = Some(total + i);
                 }
                 if at < expires {
                     out.push((sr.cur.take().context("attic state without element")?, expires, meta));
-                    picked.push(own.unwrap_or(total + i));
+                    if with_tags {
+                        picked.push(own.unwrap_or(total + i));
+                    }
                     break;
                 }
             }
@@ -2356,17 +2362,9 @@ pub fn decode_attic_at<T: AtticBody>(value: &[u8], pick: Pick, at: Stamp, with_t
         total += n;
     }
     if with_tags {
-        // Several results may take the tags of one state; read each once.
-        let mut order: Vec<usize> = (0..picked.len()).collect();
-        order.sort_by_key(|&k| picked[k]);
-        let mut uniq: Vec<usize> = order.iter().map(|&k| picked[k]).collect();
-        uniq.dedup();
-        let mut found: Vec<Tags> = Vec::with_capacity(uniq.len());
-        read_tags(&mut r, total, &uniq, |_, t| found.push(t))?;
-        for (k, res) in out.iter_mut().enumerate() {
-            let j = uniq.binary_search(&picked[k]).map_err(|_| anyhow::anyhow!("attic tags not found"))?;
-            res.0.set_body_tags(found[j].clone());
-        }
+        // A record contributes at most one result and its tag slots are
+        // earlier than those of the next record.
+        read_tags(&mut r, total, &picked, |k, t| out[k].0.set_body_tags(t))?;
     }
     Ok(out)
 }

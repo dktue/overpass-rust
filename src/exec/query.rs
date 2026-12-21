@@ -478,15 +478,39 @@ impl<'s, W: Write> Engine<'s, W> {
         for n in &set.nodes {
             src.points.push((n.pos.lat(), n.pos.lon()));
         }
+        // The source is the union of the member geometries. Shared route
+        // members only need one copy in the distance index.
+        let mut member_nodes = Vec::new();
+        let mut member_ways = Vec::new();
+        for r in &set.rels {
+            for m in &r.members {
+                match m.mtype {
+                    ElemType::Node => member_nodes.push(m.id),
+                    ElemType::Way => member_ways.push(m.id),
+                    _ => {}
+                }
+            }
+        }
+        member_nodes.sort_unstable();
+        member_nodes.dedup();
+        member_ways.sort_unstable();
+        member_ways.dedup();
+        self.check()?;
+        if !member_nodes.is_empty() {
+            let pos = self.f.node_positions(&member_nodes)?;
+            src.points.extend(member_nodes.iter().filter_map(|id| pos.get(id)).map(|p| (p.lat(), p.lon())));
+        }
+        let member_ways = if member_ways.is_empty() { Vec::new() } else { self.f.ways_untagged(&member_ways)? };
+        let ways = set.ways.iter().chain(&member_ways);
         // The ways of a large set are known by their stored box until a
         // candidate comes near (`AroundSource::add_lazy`). Not the ways over
         // more than a few tiles: the box of a long way or a large polygon
         // holds much that is far from its line. A way without a box has no
         // node in the database and no geometry.
         let lazy = |w: &Way| !w.bbox.may_cross() && (w.bbox.y1 >> 16) - (w.bbox.y0 >> 16) < LAZY_TILES && (w.bbox.x1 >> 16) - (w.bbox.x0 >> 16) < LAZY_TILES;
-        if set.ways.len() >= lazy_min() {
+        if set.ways.len() + member_ways.len() >= lazy_min() {
             let mut whole: Vec<&Way> = Vec::new();
-            for w in set.ways.iter().filter(|w| !w.bbox.is_empty()) {
+            for w in ways.filter(|w| !w.bbox.is_empty()) {
                 if lazy(w) {
                     src.add_lazy(w);
                 } else {
@@ -497,12 +521,10 @@ impl<'s, W: Write> Engine<'s, W> {
                 src.add(&g);
             }
         } else {
-            for g in way_geoms(&self.f, &set.ways)? {
+            let whole: Vec<&Way> = ways.collect();
+            for g in way_geoms(&self.f, &whole)? {
                 src.add(&g);
             }
-        }
-        for g in rel_geoms(&self.f, &set.rels)? {
-            src.add(&g);
         }
         Ok(src)
     }
@@ -2734,6 +2756,7 @@ mod tests {
         ways += &format!("<way id=\"5200\" {m}><nd ref=\"{}\"/><tag k=\"small\" v=\"yes\"/></way>\n", dense(190, 190));
         ways += &format!("<way id=\"5201\" {m}><nd ref=\"300001\"/><nd ref=\"300002\"/><tag k=\"small\" v=\"yes\"/></way>\n");
         let nodes = format!("<node id=\"300001\" lat=\"10.0\" lon=\"179.9995\" {m}/>\n<node id=\"300002\" lat=\"10.0\" lon=\"-179.9995\" {m}/>\n<node id=\"300003\" lat=\"10.0003\" lon=\"180.0\" {m}><tag k=\"probe\" v=\"yes\"/></node>\n");
+        let members: Vec<_> = (5000..5150).chain([5200, 5201]).map(|id| ("way", id)).chain([("node", 466)]).collect();
         let rels = [
             relation(1, &[("way", 1015)], &[("route", "bus")]),
             relation(2, &[("way", 1000)], &[("route", "bus")]),
@@ -2742,6 +2765,8 @@ mod tests {
             relation(5, &[("way", 5003), ("way", 1029)], &[("route", "bus")]),
             relation(6, &[("way", 5077)], &[]),
             relation(7, &[("node", 300_003)], &[]),
+            relation(8, &members, &[]),
+            relation(9, &[("way", 5003), ("way", 5201), ("node", 466)], &[]),
         ]
         .concat();
         let (db, dir) = osm_db("lazy", &grid_osm_with(&nodes, &ways, &rels));
@@ -2793,6 +2818,12 @@ mod tests {
         let out = output(&db, &format!("{c}{s}node(around.s:10)(48.84,2.34,48.8412,2.3412);out ids;"));
         assert!(out.lines().count() > 5, "{out}");
         assert!((1..=40).contains(&LAZY_LOADED.get()), "{}", LAZY_LOADED.get());
+        for filter in ["node(around.s:0)", "nwr[probe](around.s:100)"] {
+            let want = output(&db, &format!("{c}(way[small];node(466);)->.s;{filter};out ids;"));
+            let got = output(&db, &format!("{c}rel(id:8,9)->.s;{filter};out ids;"));
+            assert!(!want.is_empty(), "{filter}");
+            assert_eq!(got, want, "{filter}");
+        }
         LAZY_MIN.set(None);
         let _ = std::fs::remove_dir_all(&dir);
     }

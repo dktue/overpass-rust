@@ -35,6 +35,25 @@ reproduces.
 - `serve --spool-mem` limits the memory used for answers waiting for slow
   clients (default 1 GiB).
 
+### Fixes
+
+- `replicate` counts each read of a diff as progress. Before, a daily diff
+  that took longer than 15 minutes to apply stopped the replication before
+  its commit, and each start applied the same diff again.
+
+## 0.3.7 (2026-12-13)
+
+### Faster
+
+- `around` queries over overlapping routes index shared members once.
+  With large route sets, the engine loads the coordinates of short member
+  ways when a candidate comes near. A planet replay of bus routes in
+  Zürich went from 1.42 s to 0.82 s with the data in memory and returned
+  the same answer.
+- Historical queries skip decoding the final geometry of archive records
+  whose last state had ended by the requested date. The decoder also
+  passes tags directly to the selected states.
+
 ## 0.3.6 (2026-12-10)
 
 - Databases imported with history answer date, diff, augmented diff, timeline, retro and changed queries. Docker uses `OVERPASS_HISTORY=yes` to import a history file. The same image also serves current-data databases.

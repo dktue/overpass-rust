@@ -60,6 +60,22 @@ fn beat() {
     PROGRESS.store(now_secs(), Ordering::Relaxed);
 }
 
+/// Unix seconds of the last progress of the replication loop.
+pub fn last_beat() -> i64 {
+    PROGRESS.load(Ordering::Relaxed)
+}
+
+/// Reader that marks progress with each read. One daily diff can take
+/// longer to download or apply than `STALL_LIMIT`; reading it is progress.
+pub struct Beating<R>(pub R);
+
+impl<R: Read> Read for Beating<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        beat();
+        self.0.read(buf)
+    }
+}
+
 /// Without progress for this long, the replication process exits, whatever
 /// held it up; the start script of the container starts it again. Longer
 /// than the longest wait between attempts (10 minutes) and than the wait
@@ -76,7 +92,7 @@ fn watchdog(limit: Duration) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(limit.min(Duration::from_secs(30)));
-            if stalled(PROGRESS.load(Ordering::Relaxed), now_secs(), limit) {
+            if stalled(last_beat(), now_secs(), limit) {
                 eprintln!("replicate: no progress for {} s; exiting, the replication starts again", limit.as_secs());
                 std::process::exit(75);
             }
@@ -125,7 +141,7 @@ fn fetch_diff(agent: &ureq::Agent, url: &str, seq: u64) -> Result<Vec<u8>> {
     let u = seq_path(url, seq, "osc.gz");
     let r = agent.get(&u).call().with_context(|| u.clone())?;
     let mut buf = Vec::new();
-    r.into_reader().read_to_end(&mut buf).with_context(|| u.clone())?;
+    Beating(r.into_reader()).read_to_end(&mut buf).with_context(|| u.clone())?;
     Ok(buf)
 }
 
@@ -221,7 +237,7 @@ pub fn step(db: &Db, opts: &ReplicateOptions) -> Result<usize> {
     let mut txn = db.write()?;
     for (i, gz) in diffs.iter().enumerate() {
         let seq = current + 1 + i as u64;
-        apply_reader(&mut txn, BufReader::new(flate2::read::MultiGzDecoder::new(&gz[..])), &mut report).with_context(|| format!("sequence {seq}"))?;
+        apply_reader(&mut txn, BufReader::new(Beating(flate2::read::MultiGzDecoder::new(&gz[..]))), &mut report).with_context(|| format!("sequence {seq}"))?;
         beat();
         skipped.extend(report.skipped.drain(..).map(|s| format!("sequence {seq}: {s}")));
     }
