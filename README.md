@@ -3,14 +3,19 @@
 overpass-rust is a reimplementation of the [Overpass API](https://wiki.openstreetmap.org/wiki/Overpass_API)
 in Rust. It answers queries on current OpenStreetMap data and gives the same answers as Overpass API
 0.7.62, so Overpass Turbo, QGIS, OSMnx, overpy and other clients work with it without changes.
-Upstream serves the planet queries of [overpass.ch](https://overpass.ch).
 
-## This fork
+overpass-rust supports Overpass QL, including areas and evaluators. Import a full-history file with
+`overpass import --history` to run `[date:]`, `[diff:]` and `[adiff:]`. XML input supports the date
+and diff settings. Use Overpass QL for timeline, retro, compare and changed. The `out:popup`,
+`out:custom` and `local` features are unavailable.
 
-This is a fork of [cdutsov/overpass-rust](https://github.com/cdutsov/overpass-rust) that makes
-importing much faster and queries faster, with the same query answers. On one server (AMD EPYC
-9454P, 48 cores / 96 threads, 503 GB RAM, two NVMe disks in RAID1), compared with upstream at
-`988250a`:
+This is a fork of [cdutsov/overpass-rust](https://github.com/cdutsov/overpass-rust). It imports
+much faster and answers queries faster, with the same answers.
+
+## Speed
+
+All numbers in this section were measured on one server: AMD EPYC 9454P (48 cores, 96 threads),
+503 GB of RAM, two NVMe disks in RAID1. Upstream is `988250a`.
 
 | | upstream | this fork |
 |---|---|---|
@@ -24,108 +29,37 @@ importing much faster and queries faster, with the same query answers. On one se
 | Benchmark queries, sum | 1.86 s | 1.09 s |
 
 The query mix is typical public queries (Overpass Turbo and wiki examples, OSMnx, QuickOSM,
-JOSM) on the Germany extract. The answers of the API test suite are unchanged.
+JOSM) on the Germany extract of Geofabrik. The planet import took 422 GB of memory and 205 GB of
+disk at its peak; the database is 204 GB. The database of this fork is about 9 % larger than
+upstream's, because smaller chunks make queries faster.
 
-- **Import:** with enough memory (about twice the PBF file plus a few GB), a sorted PBF file is
-  read on all threads into memory and written to the database in one pass per element type; the
-  areas are built on idle threads meanwhile. With less memory, sorting and merging run in parallel
-  and temporary files are compressed with zstd. The planet took 422 GB of memory and 205 GB of disk
-  at its peak; its database is 204 GB.
-- **Queries:** elements are stored in 4 KiB chunks, tag filters are decided once per chunk
-  dictionary, nodes are looked up by region, `newer`/`user`/`uid` on small regions read the meta
-  data first, and answers go to the HTTP body without a copy.
-- **Storage format 2:** databases of upstream are refused with a hint; `overpass migrate`
-  converts them once, history data included.
+### Compared with Overpass API
 
-**The comparisons with Overpass API below were measured by upstream, with upstream versions 0.1.0
-to 0.3.4, not with this fork.** This fork was compared only with upstream (table above). On the
-same hardware and full-planet data, upstream measured a median response time of **5 ms with
-overpass-rust** and **650 ms with Overpass API 0.7.62.11**. See the
-[benchmark and method](#speed-on-the-planet-upstream-measurement).
+This fork was not compared with Overpass API itself. Upstream compared overpass-rust 0.3.3 and
+0.3.4 with Overpass API 0.7.62.11 on full-planet data, with the same real queries on both: the
+median response time was 5 ms against 650 ms, and 99.7 % against 76.6 % of the answers took
+under one second. The planet database took 196 GiB against 428 GiB. The method, figures and
+tests on smaller data are in the
+[upstream README](https://github.com/cdutsov/overpass-rust#speed-on-the-planet).
 
-overpass-rust supports Overpass QL, including areas and evaluators. Import a full-history
-file with `overpass import --history` to run `[date:]`, `[diff:]` and `[adiff:]`.
-XML input supports the date and diff settings. Use Overpass QL for timeline, retro, compare
-and changed. The `out:popup`, `out:custom` and `local` features are unavailable.
-
-## Speed on the planet (upstream measurement)
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/response-times-dark.png">
-  <img src="docs/figures/response-times.png" width="792" alt="Response times on a logarithmic scale. Median, p95 and p99 were 5 ms, 134 ms and 388 ms for overpass-rust, and 650 ms, 7.07 s and 20.34 s for Overpass API.">
-</picture>
-
-Under one second, overpass-rust finished **99.7%** of matching responses and Overpass API
-finished **76.6%**.
-
-### How upstream measured
-
-The comparison ran from 28 November to 4 December 2026 on an AMD Ryzen 9 3900 with 128 GB of RAM
-and NVMe disks. It covered overpass-rust 0.3.3 and 0.3.4 against Overpass API 0.7.62.11, with
-full-planet data on both engines. overpass-rust answered each query first, then Overpass API ran the
-same query. Upstream measured the elapsed time from request start through the last byte of the response.
-The Overpass API timing includes reading and hashing the replayed response. The comparison includes
-successful responses that matched after normalizing generator and timestamp fields.
-
-- **130×, ratio of the two median response times.** Divide 650 ms by 5 ms.
-- **81×, median of the individual speedups.** For each query, divide its Overpass API response time
-  by its overpass-rust response time. For example, 600 ms with Overpass API and 10 ms with
-  overpass-rust gives 60× for that query. The middle of those ratios was 81×. Times recorded as
-  0 ms counted as 1 ms for this calculation.
-- **48.3×, ratio of summed response times.** Add up the individual response times for each engine,
-  including requests that overlapped. The sums were 92 h 34 min for Overpass API and 1 h 55 min
-  for overpass-rust.
-
-### Benchmarks on smaller datasets (upstream measurement)
-
-Upstream also compared overpass-rust with Overpass API on smaller data. Each test used different
-queries, so the rows can be compared only roughly.
-
-| Data | Measure | overpass-rust faster by |
-|---|---|---|
-| synthetic, 640k nodes, one process per query | 17 queries, total | 2.5× |
-| Luxembourg, 4.9 million elements | typical queries | 1.8× to 17× |
-| Germany, 515 million elements, both in RAM | 212 queries, total (geometric mean) | 3.7× (12×) |
-
-On small data, most of the time goes into starting a process and parsing the query, in both
-programs. On large data, most of the time goes into reading indexes and data. On the planet, the
-Overpass API database for current data is more than three times the size of the RAM, so many queries
-on Overpass API wait for the disk.
-
-The Germany test used the Geofabrik extract of 1 November 2026 with metadata. It ran on a Xeon
-E3-1275 v5 with 8 threads, 64 GB of RAM and NVMe disks, with overpass-rust 0.1.0 and Overpass API from the Docker image `wiktorn/overpass-api:v0.7.62.11`. Both were queried
-over HTTP.
-
-| | Overpass API | overpass-rust |
-|---|---|---|
-| import with metadata | 90 min | 17.5 min |
-| database | 28 GB | 9.8 GB |
-| 60 minutely planet diffs | 97 s | 7.9 s |
-| 212 hand-written queries, warm, sum of medians | 393 s | 106 s |
-| 500 generated multi-statement queries (`foreach`, `for`, `make`, `if`) | 775 s | 49 s |
-| throughput, 8 clients, queries under 2 s | 13.7 q/s | 56.5 q/s |
-
-## Why it is faster
+## Why it is fast
 
 Overpass API starts a new process for each request, and that process registers with the dispatcher
 (the background process of Overpass API that coordinates queries and database updates) before it
-reads any data. In the planet test, the quickest answers of Overpass API took about 30 ms.
-overpass-rust answers every query inside one process, `overpass serve`. The database is an LMDB
-file (LMDB is an embedded key-value database), which the process reads through a memory map. Each
-query sees the data as it was when the query started, while a single writer applies the diffs, so
-overpass-rust does not need a dispatcher. The quickest answers of overpass-rust took less than 1 ms.
+reads any data. overpass-rust answers every query inside one process, `overpass serve`. The
+database is an LMDB file (LMDB is an embedded key-value database), which the process reads through
+a memory map. Each query sees the data as it was when the query started, while a single writer
+applies the diffs, so overpass-rust does not need a dispatcher.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/planet-database-dark.png">
-  <img src="docs/figures/planet-database.png" width="792" alt="Full-planet database size excluding history. overpass-rust uses 196 GiB and Overpass API uses 428 GiB, a 54 percent reduction.">
-</picture>
+**Storage.** Elements are packed into chunks of 4 KiB and compressed with LZ4 when it saves space.
+Coordinates are stored in columns, and tags share a dictionary within each chunk. Metadata
+(version, timestamp, changeset, user) is stored in separate chunks, one for each element chunk;
+`newer`, `user` and `uid` on small regions read it before the elements. Index
+entries use delta encoding, which stores differences between successive values. Every way and
+relation stores its bounding box.
 
-The sizes include metadata and areas and exclude history. A smaller database lets more of it fit in
-the operating system page cache. Element chunks are packed into 4 KiB (16 KiB in upstream) and compressed
-with LZ4 when it saves space. Coordinates are stored in columns, and tags share a dictionary within
-each chunk. Index entries use delta encoding, which stores differences between successive values.
-
-A **cell** is one square of the map grid. The tag index lists matching points by cell.
+**Queries.** A **cell** is one square of the map grid. The tag index lists matching elements by
+cell.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/query-layout-dark.png">
@@ -136,47 +70,35 @@ The search box in this Zürich example cuts across map cells. A green cell can s
 nodes outside the exact box, so overpass-rust checks their coordinates before returning them.
 The cells and candidates are schematic. Basemap © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
-The tag index gives the grid square and OpenStreetMap node ID of each match. A node ID identifies
-one point, such as a fountain. overpass-rust uses the square and ID to find the stored record.
-Metadata is stored in separate chunks. Every way and relation stores its bounding box. For `(bbox)`, `around`,
-`poly` and areas, a box wholly inside or outside the region can settle the check before loading the
-node coordinates. `out center` and `out bb` are computed from the stored box.
+For each statement, a planner picks where to start (ids, an input set, the tag index or the cells
+of a region, whichever is cheapest) and begins with the most selective filter. A tag filter is
+decided once for each tag of a chunk's dictionary, and tags are checked before the rest of an
+element is decoded. For `(bbox)`, `around`, `poly` and areas, a bounding box wholly inside or
+outside the region settles the check before the node coordinates are loaded; `out center` and
+`out bb` come from the stored box. For an area, overpass-rust reads only the cells the area covers.
+Within one query, decoding, geometry tests, output and scans of the tag index run on up to 8
+threads (`--threads`). Answers go to the HTTP body without a copy.
 
-For each statement, a planner picks where to start (ids, an input set, the tag index or the cells of
-a region, whichever is cheapest) and begins with the most selective filter, the one that matches the
-fewest elements. Tags are checked before the rest of an element is decoded. For an area,
-overpass-rust works out which cells the area covers and reads only those. Within one query,
-decoding, geometry tests, output and scans of the tag index run on up to 8 threads, while Overpass
-API uses one thread per query.
-
-The upstream releases since the first public one made many queries faster ([CHANGELOG.md](CHANGELOG.md)).
-Since 0.2.0, the cells of a large country are worked out in one pass
-over the grid, which takes 0.05 s for Russia (4.6 s before), and to find the relations in an area,
-overpass-rust reads only the members stored near the area. Since 0.2.1, a statement like
-`node["place"]["name"~"Springfield"]`, where the key alone (`place`) matches many elements, starts
-from the names that match the regular expression. This brings it from 52 s to 0.7 s on the planet.
-Scans of the tag index for a regular expression run on 8 threads. Since 0.2.3, `around` and `poly`
-on a set of relations start from the relations of the set, so eight such statements on two sets of
-hiking routes take 0.07 s instead of 0.73 s. 0.2.8 tests the tags of an element before it decodes
-the element, and reads a smaller region for an area from the database. On real planet queries,
-those that took under 1 s on 0.2.7 use 1.3 times less time, slower ones 2.9 times less, and the
-slowest went from 28 to 43 s down to about 5 s. Since 0.2.9, a light query does not wait behind the
-parallel work of a heavy query that runs at the same time.
+**Import.** On Linux, a PBF file sorted by type and id (the planet and the usual extracts are) is
+imported in memory when `--memory` (in MiB) holds about twice the file plus a few GB. All threads
+decode the file; node positions go to a compact store of about 7 bytes per node; records are
+grouped by cell in memory, packed into chunks in parallel and written to the database in key order.
+The areas are built from the data in memory on threads that would otherwise wait for the disk.
+With less memory, the import sorts through temporary files compressed with zstd, also in parallel.
+On the planet, the import is limited by how fast the disks write.
 
 ## Compatibility
 
 overpass-rust follows the specifications in `docs/spec/`, which were extracted from the Overpass API
-source code. Where details of that implementation show in the output, such as number formatting, quirks
-of `strtod` (the C function that reads numbers), iteration order or area geometry, overpass-rust
-reproduces them.
+source code. Where details of that implementation show in the output, such as number formatting,
+quirks of `strtod` (the C function that reads numbers), iteration order or area geometry,
+overpass-rust reproduces them.
 
-Of 1,103 test queries over 13 datasets, 899 give byte-identical output. 142 return nothing in
-both programs, 80 of them because both reject the query with the same error. 12 depend on timing
-(Overpass API ran into the timeout of the query when its answers were recorded). The other 50 differ
-on purpose, for example where Overpass API keeps outdated geometry for ways and relations after one
-of their nodes changes, or finds nothing with `around` at a pole. On the Germany extract, both
-programs applied 36 hours of diffs, and the answers stayed identical except where the Overpass API
-database itself became inconsistent.
+Upstream tested 1,103 queries over 13 datasets against Overpass API: 899 give byte-identical
+output, 142 return nothing in both programs (80 of them because both reject the query with the same
+error), 12 depend on timing, and 50 differ on purpose, for example where Overpass API keeps outdated
+geometry for ways and relations after one of their nodes changes. This fork gives the same answers
+as upstream on its API test suite and on the Germany and planet query sets.
 
 ## Build and run
 
@@ -184,9 +106,9 @@ database itself became inconsistent.
 cargo build --release
 B=target/release/overpass
 
-$B --db data/db import region.osm.pbf          # also .osm/.osc, .gz/.bz2; bulk load scales to the planet
-$B --db data/db make-areas                     # areas from multipolygon/boundary relations
+$B --db data/db import region.osm.pbf          # also .osm/.osc, .gz/.bz2; builds the areas too
 $B --db data/db replicate                      # apply replication diffs, keep running
+$B --db data/db make-areas                     # rebuild the areas after diffs
 $B --db data/db query -q '[out:json];node[amenity=cafe](50.7,7.1,50.8,7.2);out;'
 $B --db data/db serve --listen 0.0.0.0:8080    # /api/interpreter, /api/status, /api/timestamp
 ```
@@ -195,20 +117,17 @@ For a server that stays up to date, run `serve` and `replicate` at the same time
 from time to time to rebuild the areas. `overpass <command> --help` lists the options of each
 command.
 
-An import into an empty database builds the areas as well (`import --areas no` skips them). On
-Linux, a PBF file sorted by type and id (the planet and the usual extracts are) is imported in
-memory when `--memory` (in MiB) holds about twice the file plus a few GB; otherwise the import
-sorts through temporary files. On a 96-thread server with 503 GB of RAM, the planet with
-`--memory 400000` was ready, areas included, in about 6 minutes, with 422 GB peak memory and
-205 GB peak disk.
+An import into an empty database builds the areas as well; `import --areas no` skips them. Give
+the import as much memory as you can spare with `--memory` (in MiB): the planet with
+`--memory 400000` was ready, areas included, in about 6 minutes on the server above.
 
 Answers for slow clients wait in memory up to `serve --spool-mem` bytes over all queries (default
 1 GiB; each query keeps its first 1 MiB in memory anyway) and go to a spool file beyond that, up to
 `--spool-max` bytes.
 
-Databases use storage format 2. A database written by an older version is refused with a hint;
-convert it once with `overpass --db data/db migrate` (in place, or `--out DIR` for a copy). This
-also converts history (attic) data.
+Databases use storage format 2. A database written by upstream or an older version is refused with
+a hint; convert it once with `overpass --db data/db migrate` (in place, or `--out DIR` for a copy).
+This also converts history (attic) data.
 
 ## Licence
 
