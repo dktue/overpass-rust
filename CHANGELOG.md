@@ -8,6 +8,9 @@ reproduces.
 
 ### Faster
 
+- The server again asks the disk for all chunks of a query at once. Since the
+  chunks of 4 KiB, it had read each of them on its own. This matters when the
+  database is larger than the memory.
 - Bulk import is about 20 times faster (Germany: 14:22 to 41 s) and needs a
   third less memory and a quarter less temporary disk. Sorting, merging and
   chunk packing run in parallel; temporary runs are zstd-compressed. The

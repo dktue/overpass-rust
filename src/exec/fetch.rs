@@ -602,34 +602,35 @@ const PREFETCH_BATCH: usize = 64 << 20;
 /// chunk that is not in the page cache costs one synchronous 4 KiB read per
 /// page when it is decoded; a query decoding chunks on one thread (busy
 /// server) then waits for each read in turn. With the hint the reads of a
-/// batch overlap. Chunks less than 64 KiB apart are joined into one call;
-/// pages that are cached cost a page cache lookup.
+/// batch overlap. Pages that are cached cost a page cache lookup.
 fn prefetch<'a>(slices: impl Iterator<Item = &'a [u8]>) {
     unsafe extern "C" {
         fn madvise(addr: *mut std::ffi::c_void, len: usize, advice: i32) -> i32;
     }
     const MADV_WILLNEED: i32 = 3;
-    const PAGE: usize = 4096;
-    const GAP: usize = 16 * PAGE;
-    let mut spans: Vec<(usize, usize)> = slices.filter(|s| s.len() >= PAGE).map(|s| (s.as_ptr() as usize & !(PAGE - 1), s.as_ptr() as usize + s.len())).collect();
-    if spans.is_empty() {
-        return;
-    }
-    spans.sort_unstable();
     // The hint only starts reads: a failure changes nothing but the speed.
     let flush = |(a, b): (usize, usize)| unsafe {
         madvise(a as *mut std::ffi::c_void, b - a, MADV_WILLNEED);
     };
-    let mut cur = spans[0];
-    for &(a, b) in &spans[1..] {
-        if a <= cur.1 + GAP {
-            cur.1 = cur.1.max(b);
-        } else {
-            flush(cur);
-            cur = (a, b);
+    page_spans(slices.map(|s| (s.as_ptr() as usize, s.len()))).into_iter().for_each(flush);
+}
+
+/// The address ranges, from the start of a page, of values given by address
+/// and length. Values less than 16 KiB apart share a range. A value under
+/// half a page is left out: it lies in the tree page that was just read.
+fn page_spans(values: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
+    const PAGE: usize = 4096;
+    const GAP: usize = 4 * PAGE;
+    let mut spans: Vec<(usize, usize)> = values.filter(|v| v.1 >= PAGE / 2).map(|(a, len)| (a & !(PAGE - 1), a + len)).collect();
+    spans.sort_unstable();
+    spans.dedup_by(|next, cur| {
+        let join = next.0 <= cur.1 + GAP;
+        if join {
+            cur.1 = cur.1.max(next.1);
         }
-    }
-    flush(cur);
+        join
+    });
+    spans
 }
 
 /// `par_flat_map` over database chunks in batches of about PREFETCH_BATCH
@@ -2118,6 +2119,19 @@ impl<'s> Fetch<'s> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The chunks of one page are requested ahead as well.
+    #[test]
+    fn small_chunks_are_requested_ahead() {
+        use crate::store::codec::SMALL_CHUNK_MAX;
+        let page = 4096;
+        let at = |p: usize| (p * page + 16, SMALL_CHUNK_MAX);
+        let end = |p: usize| (p + 1) * page;
+        // out of order, 1 page and 4 pages apart, then further away
+        let spans = page_spans([at(12), at(10), at(17), at(30), (40 * page + 100, 300)].into_iter());
+        assert_eq!(spans, [(10 * page, end(17)), (30 * page, end(30))]);
+        assert!(page_spans(std::iter::empty()).is_empty());
+    }
 
     #[test]
     fn change_scan_obeys_query_limits() {
