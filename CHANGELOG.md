@@ -141,6 +141,9 @@ work with overpass-rust; the README lists where the answers differ.
 - Imports larger than the memory for sorting take less time. Their temporary
   files are compressed with zstd instead of deflate, and the import does not
   wait until they are on the disk.
+- Queries with a value filter in a region, such as
+  `way[highway~"^(primary|secondary)$"]({{bbox}})`, take less CPU time. The
+  server tests each value once per chunk, not once per element.
 
 ### Fixed
 
