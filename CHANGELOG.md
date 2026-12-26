@@ -141,6 +141,9 @@ work with overpass-rust; the README lists where the answers differ.
 - Imports larger than the memory for sorting take less time. Their temporary
   files are compressed with zstd instead of deflate, and the import does not
   wait until they are on the disk.
+- Queries with `(newer:)`, `(user:)` or `(uid:)` in a region, but without a tag
+  filter, take less time and memory. The server reads the meta data first and
+  loads only the elements that pass, not every element of the region.
 
 ### Fixed
 

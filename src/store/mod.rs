@@ -1001,6 +1001,11 @@ impl<'e> Snapshot<'e> {
         chunks_in_ranges(self.db.k(kind).data, &self.txn, ranges)
     }
 
+    /// `chunks_in_ranges` for the meta data of the elements.
+    pub fn meta_chunks_in_ranges(&self, kind: Kind, ranges: &[CodeRange]) -> Result<Vec<&[u8]>> {
+        chunks_in_ranges(self.db.k(kind).meta, &self.txn, ranges)
+    }
+
     /// Number of chunks of a kind (from the LMDB statistics, O(1)).
     pub fn chunk_count(&self, kind: Kind) -> Result<u64> {
         Ok(self.db.k(kind).data.len(&self.txn)?)

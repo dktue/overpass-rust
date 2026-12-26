@@ -189,6 +189,12 @@ impl MemSize for Relation {
     }
 }
 
+impl MemSize for (Cell, Id) {
+    fn mem_size(&self) -> u64 {
+        PAIR_BYTES
+    }
+}
+
 /// Deadline, cancellation flag and memory budget, checked inside long loops.
 #[derive(Clone, Default)]
 pub struct Limits {
@@ -756,7 +762,7 @@ impl<'s> Fetch<'s> {
     }
 
     /// Whether reads of `T` have to go through attic data.
-    fn in_attic<T: Stored>(&self) -> Result<bool> {
+    pub(super) fn in_attic<T: Stored>(&self) -> Result<bool> {
         if self.time() == NOW || !T::has_history() {
             return Ok(false);
         }
@@ -936,6 +942,17 @@ impl<'s> Fetch<'s> {
         sort_by_id(&mut out);
         out.dedup_by_key(|e| e.id());
         Ok(out)
+    }
+
+    /// The current elements in the given cell ranges whose meta data pass
+    /// `keep`. The meta data are read first and only these elements are
+    /// decoded: `node(newer:"...")` over a country returns few of its nodes.
+    pub fn in_ranges_by_meta<T: Stored>(&self, ranges: &[CodeRange], keep: impl Fn(&Meta) -> bool + Sync + Send) -> Result<Vec<T>> {
+        let chunks = self.snap.meta_chunks_in_ranges(T::KIND, ranges)?;
+        let mut pairs = decode_chunks(&self.limits, &chunks, |v| *v, |v| Ok(codec::decode_meta(v, Pick::Cells(ranges))?.into_iter().filter(|m| keep(&m.meta)).map(|m| (m.cell, m.id)).collect::<Vec<_>>()))?;
+        pairs.sort_unstable();
+        pairs.dedup();
+        self.at(pairs)
     }
 
     /// Current cells and any historical cells that could hold these ids at the read time.

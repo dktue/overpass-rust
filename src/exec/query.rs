@@ -103,6 +103,11 @@ impl Plan {
         Ok(p)
     }
 
+    /// Whether a filter needs the meta data (`Engine::meta_test`).
+    fn tests_meta(&self) -> bool {
+        !self.newer.is_empty() || !self.users.is_empty() || !self.uids.is_empty()
+    }
+
     fn has_spatial(&self) -> bool {
         !self.bboxes.is_empty() || !self.arounds.is_empty() || !self.polys.is_empty() || !self.areas.is_empty()
     }
@@ -791,6 +796,7 @@ impl<'s, W: Write> Engine<'s, W> {
                             self.check()?;
                             self.at_tagged::<T>(plan, pairs, &read)?
                         }
+                        None if plan.tags.is_empty() && plan.tests_meta() && !self.f.in_attic::<T>()? => self.f.in_ranges_by_meta::<T>(r, self.meta_test(plan)?)?,
                         None => self.in_ranges_tagged::<T>(plan, r)?,
                     }
                 } else if let Some((pairs, read)) = self.index_candidates(kind, plan, None)? {
@@ -1026,16 +1032,10 @@ impl<'s, W: Write> Engine<'s, W> {
             });
         }
         // Meta clauses.
-        if !plan.newer.is_empty() || !plan.users.is_empty() || !plan.uids.is_empty() {
+        if plan.tests_meta() {
             let metas = self.f.metas_of(&cands.iter().collect::<Vec<_>>())?;
-            let mut uid_sets: Vec<HashSet<u32>> = plan.uids.iter().map(|u| u.iter().copied().filter(|x| *x != 0).collect()).collect();
-            for names in &plan.users {
-                uid_sets.push(self.f.snap.uids_for_names(names)?.into_iter().collect());
-            }
-            cands.retain(|e| match metas.get(&e.set_key()) {
-                None => false,
-                Some(m) => plan.newer.iter().all(|t| m.timestamp >= *t) && uid_sets.iter().all(|s| s.contains(&m.uid)),
-            });
+            let test = self.meta_test(plan)?;
+            cands.retain(|e| metas.get(&e.set_key()).is_some_and(&test));
         }
         if !plan.touched_users.is_empty() || !plan.touched_uids.is_empty() {
             cands = self.filter_touched::<T>(cands, plan)?;
@@ -1663,6 +1663,15 @@ impl<'s, W: Write> Engine<'s, W> {
         let chunk = |data: &[u8]| needs.iter().all(|re| re.is_match(data));
         let keep = |t: &Tags| plan.tags.iter().all(|f| f.matches(t));
         self.f.in_ranges_tagged::<T>(ranges, &plan.tags, &chunk, &keep)
+    }
+
+    /// The test of `newer`, `user` and `uid`.
+    fn meta_test<'p>(&self, plan: &'p Plan) -> Result<impl Fn(&Meta) -> bool + Sync + Send + use<'p, 's, W>> {
+        let mut uid_sets: Vec<HashSet<u32>> = plan.uids.iter().map(|u| u.iter().copied().filter(|x| *x != 0).collect()).collect();
+        for names in &plan.users {
+            uid_sets.push(self.f.snap.uids_for_names(names)?.into_iter().collect());
+        }
+        Ok(move |m: &Meta| plan.newer.iter().all(|t| m.timestamp >= *t) && uid_sets.iter().all(|s| s.contains(&m.uid)))
     }
 
     fn negated_tags_exist(&self, kind: Kind, plan: &Plan) -> Result<bool> {
@@ -4156,6 +4165,45 @@ mod tests {
             assert_eq!(["HasKey(", "Eq(", "Regex {"].iter().map(|t| read.matches(t).count()).sum::<usize>(), lists, "{q}: {read}");
             assert_eq!(out.lines().count(), n, "{q}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `newer`, `user` and `uid` over a region read the meta data first: the
+    /// elements that fail do not count against the memory, and the answers
+    /// are those of the same tests on every element of the region.
+    #[test]
+    fn meta_filters_do_not_load_the_region() {
+        let dir = std::env::temp_dir().join(format!("query-meta-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta = |i: u64| format!("version=\"1\" changeset=\"{i}\" timestamp=\"20{:02}-01-01T00:00:00Z\" uid=\"{}\" user=\"u{}\"", if i % 1000 == 0 { 25 } else { 10 }, 1 + i % 500, 1 + i % 500);
+        let mut osm = String::from("<osm version=\"0.6\">\n");
+        for i in 1..=20_000u64 {
+            osm += &format!("<node id=\"{i}\" lat=\"{:.4}\" lon=\"{:.4}\" {}/>\n", 10.0 + (i % 140) as f64 * 0.01, 20.0 + (i / 140) as f64 * 0.01, meta(i));
+        }
+        for i in 1..=2000u64 {
+            osm += &format!("<way id=\"{i}\" {}><nd ref=\"{i}\"/><nd ref=\"{}\"/></way>\n", meta(i), i + 1);
+        }
+        let file = dir.join("in.osm");
+        std::fs::write(&file, osm + "</osm>\n").unwrap();
+        let db = crate::store::Db::open(&dir.join("db")).unwrap();
+        crate::import::import_file(&db, &file, &mut Default::default()).unwrap();
+        for (new, old) in [
+            ("(newer:\"2020-01-01T00:00:00Z\")", "(if:timestamp()>=\"2020-01-01T00:00:00Z\")"),
+            ("(uid:7,8)", "(if:uid()==7||uid()==8)"),
+            ("(user:\"u3\")", "(if:user()==\"u3\")"),
+            ("(newer:\"2020-01-01T00:00:00Z\")(user:\"u1\")", "(if:timestamp()>=\"2020-01-01T00:00:00Z\"&&user()==\"u1\")"),
+        ] {
+            for area in ["(10.2,20.1,10.9,21.3)", "(0,0,60,60)", "(poly:\"10 20 11 20 11 21\")"] {
+                let ask = |f: &str| output(&db, &format!("[out:csv(::type,::id,::timestamp,::uid;false)];nwr{f}{area};out meta;"));
+                let got = ask(new);
+                assert_eq!(got, ask(old), "{new}{area}");
+                assert!(!got.is_empty(), "{new}{area}");
+            }
+        }
+        let opts = crate::exec::RunOptions { cli: true, ..Default::default() };
+        let end = crate::exec::run(&db, "[maxsize:200000];node(uid:7)(0,0,60,60);out ids;", Vec::new(), &opts);
+        assert!(end.is_ok(), "{}", end.err().unwrap().1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
