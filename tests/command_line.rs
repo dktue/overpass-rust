@@ -466,3 +466,51 @@ fn failed_pbf_query_has_an_exit_status() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn run_imports_once_and_serves() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let dir = std::env::temp_dir().join(format!("command-line-run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // left over from an import that was stopped
+    std::fs::create_dir_all(dir.join("db.new/db")).unwrap();
+    std::fs::write(dir.join("db.new/db/data.mdb"), "x").unwrap();
+    let f = dir.join("in.osm");
+    std::fs::write(
+        &f,
+        "<osm version=\"0.6\"><node id=\"17\" lat=\"47\" lon=\"8\"/></osm>",
+    )
+    .unwrap();
+    for (source, imported) in [(f.to_str().unwrap(), true), ("no-such-file.osm", false)] {
+        let mut server = Command::new(env!("CARGO_BIN_EXE_overpass"))
+            .arg("--db")
+            .arg(dir.join("db"))
+            .args(["run", source, "--listen", "127.0.0.1:0"])
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut log = String::new();
+        let mut err = BufReader::new(server.stderr.take().unwrap());
+        let addr = loop {
+            let mut line = String::new();
+            assert_ne!(err.read_line(&mut line).unwrap(), 0, "{source}: {log}");
+            log.push_str(&line);
+            if let Some(a) = line.strip_prefix("listening on http://") {
+                break a.trim().to_string();
+            }
+        };
+        assert!(log.contains("no replication URL"), "{log}");
+        assert_eq!(log.contains("applied 1 elements"), imported, "{log}");
+        let mut c = std::net::TcpStream::connect(addr).unwrap();
+        c.write_all(b"GET /api/interpreter?data=node(17);out; HTTP/1.0\r\n\r\n")
+            .unwrap();
+        let mut answer = String::new();
+        c.read_to_string(&mut answer).unwrap();
+        assert!(answer.contains("<node id=\"17\""), "{answer}");
+        assert!(!dir.join("db.new").exists());
+        let stop = Command::new("kill").arg(server.id().to_string()).status();
+        assert!(stop.unwrap().success());
+        assert!(server.wait().unwrap().success());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

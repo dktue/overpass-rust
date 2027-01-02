@@ -122,27 +122,32 @@ pub async fn serve(db: Arc<Db>, addr: &str, cfg: ServerConfig) -> anyhow::Result
     let listener = axum::serve::ListenerExt::tap_io(listener, |tcp: &mut tokio::net::TcpStream| {
         let _ = tcp.set_nodelay(true);
     });
-    // On SIGTERM (docker stop) or Ctrl-C: stop accepting connections and let
-    // running queries finish (within the stop grace period of the container).
+    // Stop accepting connections and let running queries finish (within the
+    // stop grace period of the container).
     let shutdown = async {
-        let term = async {
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                Ok(mut s) => {
-                    s.recv().await;
-                }
-                Err(_) => std::future::pending::<()>().await,
-            }
-        };
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term => {}
-        }
+        shutdown_signal().await;
         eprintln!("shutting down: waiting for running queries");
     };
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await?;
     Ok(())
+}
+
+/// Returns on SIGTERM (docker stop) or Ctrl-C.
+pub async fn shutdown_signal() {
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term => {}
+    }
 }
 
 fn cors(headers: &HeaderMap, resp: &mut Response) {

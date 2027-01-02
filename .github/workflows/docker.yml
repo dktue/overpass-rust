@@ -31,15 +31,16 @@ jobs:
       - name: Import and serve Monaco
         env:
           OVERPASS_VERSION: test
+          OVERPASS_SOURCE: data/monaco.osm.gz
         run: |
           docker tag "$IMAGE" "$(docker compose config --images overpass)"
           mkdir data
+          cp compat/data/monaco.osm.gz data/
           printf 'UID=%s\nGID=%s\n' "$(id -u)" "$(id -g)" > .env
-          docker compose run --rm -v "./compat/data:/import:ro" overpass import /import/monaco.osm.gz
-          docker compose up -d --wait overpass
+          docker compose up -d --wait
           curl -fsS http://localhost:8080/api/interpreter \
             --data-urlencode 'data=[out:csv(name;false)];node[amenity=cafe];out;' | grep "Snack Bar La Pampa"
-          docker compose run --rm replicate info
+          docker compose exec overpass overpass info
       - name: Publish
         if: github.event_name != 'pull_request'
         env:

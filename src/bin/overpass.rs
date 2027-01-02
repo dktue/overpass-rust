@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -10,7 +10,11 @@ use overpass::replicate::ReplicateOptions;
 use overpass::say;
 use overpass::server::ServerConfig;
 use overpass::store::{Db, INDEX_THREADS};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[derive(Parser)]
@@ -61,6 +65,9 @@ enum Cmd {
     },
     /// Rewrite the database file without unused pages.
     Compact,
+    /// Everything for a server that stays up to date: without a database,
+    /// download and import the data, then serve and apply replication diffs.
+    Run(RunArgs),
     /// Serve the Overpass API over HTTP.
     Serve(ServeArgs),
     /// Run an Overpass QL query (from a file, or stdin when omitted).
@@ -127,8 +134,22 @@ struct ReplicateArgs {
 }
 
 #[derive(Args)]
+struct RunArgs {
+    /// `planet`, or the address or path of a file that `import` can load. If
+    /// there is a database already, it is used and nothing is imported.
+    source: String,
+    /// Replication base URL (default: from the header of the file; for
+    /// `planet` the minutely diffs of planet.openstreetmap.org).
+    #[arg(long)]
+    replicate_url: Option<String>,
+    #[command(flatten)]
+    serve: ServeArgs,
+}
+
+#[derive(Args)]
 struct ServeArgs {
-    #[arg(long, default_value = "127.0.0.1:8080")]
+    /// Address and port to listen on.
+    #[arg(long, default_value = "127.0.0.1:8080", env = "OVERPASS_LISTEN")]
     listen: String,
     /// Maximum number of queries running at the same time.
     #[arg(long)]
@@ -341,6 +362,126 @@ fn serve(path: &Path, args: ServeArgs) -> Result<()> {
     rt.block_on(overpass::server::serve(db, &args.listen, cfg))
 }
 
+const PLANET: &str = "https://planet.openstreetmap.org/pbf/planet-latest.osm.pbf";
+const PLANET_DIFFS: &str = "https://planet.openstreetmap.org/replication/minute";
+
+/// The running `import` or `replicate`, and whether the program is stopping.
+static CHILD: Mutex<(Option<Child>, bool)> = Mutex::new((None, false));
+
+/// Run this program with other arguments, until it ends or `stop_child`.
+fn child(db: &Path, args: &[&OsStr]) -> Result<ExitStatus> {
+    let start = |slot: &mut (Option<Child>, bool)| -> Result<()> {
+        if !slot.1 {
+            let program = std::env::current_exe()?;
+            slot.0 = Some(
+                Command::new(program)
+                    .arg("--db")
+                    .arg(db)
+                    .args(args)
+                    .spawn()?,
+            );
+        }
+        Ok(())
+    };
+    start(&mut CHILD.lock().unwrap())?;
+    loop {
+        match &mut CHILD.lock().unwrap().0 {
+            Some(c) => {
+                if let Some(status) = c.try_wait()? {
+                    return Ok(status);
+                }
+            }
+            None => anyhow::bail!("stopped"),
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn stop_child() {
+    let mut slot = CHILD.lock().unwrap();
+    slot.1 = true;
+    if let Some(mut c) = slot.0.take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+}
+
+/// Import into a directory next to the database, which gets its place only
+/// when it is complete.
+fn first_import(path: &Path, source: &str) -> Result<()> {
+    let new = path.with_extension("new");
+    let _lock = Db::lock_updates(&new)?;
+    let file = if source.contains("://") {
+        let name = source.split(['?', '#']).next().unwrap_or(source);
+        let file = new.join(name.rsplit('/').next().unwrap_or(name));
+        if !file.exists() {
+            overpass::download::download(source, &file)?;
+        }
+        file
+    } else {
+        anyhow::ensure!(Path::new(source).exists(), "no file {source}");
+        source.into()
+    };
+    let db = new.join("db");
+    if db.exists() {
+        std::fs::remove_dir_all(&db)?;
+    }
+    let status = child(&db, &["import".as_ref(), file.as_os_str()])?;
+    anyhow::ensure!(status.success(), "the import failed: {status}");
+    std::fs::create_dir_all(path)?;
+    std::fs::rename(&db, path)
+        .with_context(|| format!("moving the database to {}", path.display()))?;
+    std::fs::remove_dir_all(&new)?;
+    Ok(())
+}
+
+fn run_replicate(path: &Path, args: &RunArgs) -> Result<()> {
+    let url = match &args.replicate_url {
+        Some(u) => Some(u.clone()),
+        None => Db::open_read(path, 8)?
+            .snapshot()?
+            .info("replication_url")?,
+    };
+    let url = url.or_else(|| (args.source == "planet").then(|| PLANET_DIFFS.into()));
+    let Some(url) = url else {
+        eprintln!("run: the data stays as it is: no replication URL, pass --replicate-url");
+        return Ok(());
+    };
+    let db = path.to_owned();
+    std::thread::spawn(move || {
+        let command = ["replicate", "--url", &url].map(OsStr::new);
+        while let Ok(status) = child(&db, &command) {
+            eprintln!("run: replicate ended ({status}), starting it again");
+            std::thread::sleep(Duration::from_secs(10));
+        }
+    });
+    Ok(())
+}
+
+fn run(path: &Path, args: RunArgs) -> Result<()> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let serving = std::sync::Arc::new(AtomicBool::new(false));
+    let started = serving.clone();
+    rt.spawn(async move {
+        overpass::server::shutdown_signal().await;
+        stop_child();
+        // else `serve` waits for the running queries
+        if !started.load(Ordering::Relaxed) {
+            std::process::exit(0);
+        }
+    });
+    if !path.join("data.mdb").exists() {
+        let planet = args.source == "planet";
+        first_import(path, if planet { PLANET } else { &args.source })?;
+    }
+    run_replicate(path, &args)?;
+    serving.store(true, Ordering::Relaxed);
+    serve(path, args.serve)
+}
+
 fn query_text(request: Option<String>, file: Option<PathBuf>) -> std::io::Result<String> {
     match (request, file) {
         (Some(r), _) => Ok(r),
@@ -389,6 +530,7 @@ fn main() -> Result<()> {
             repair,
         } => check_ways(&cli.db, sample, seed, repair),
         Cmd::Compact => compact(Db::open(&cli.db)?, &cli.db),
+        Cmd::Run(args) => run(&cli.db, args),
         Cmd::Serve(args) => serve(&cli.db, args),
         Cmd::Query { file, request } => query(&cli.db, request, file),
     }

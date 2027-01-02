@@ -12,6 +12,7 @@ macro_rules! say {
 
 pub mod bulk;
 pub mod bulk_history;
+pub mod download;
 pub mod exec;
 pub mod geo;
 pub mod import;

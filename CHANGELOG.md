@@ -10,8 +10,9 @@ work with overpass-rust; the README lists where the answers differ.
 
 - `serve --index-threads` (or `OVERPASS_INDEX_THREADS`) sets how many threads
   help the queries to read indexes that are not in memory. The default is 16.
-- Docker images at `ghcr.io/cdutsov/overpass-rust`, with a `compose.yaml` for the
-  server and `replicate`.
+- Docker images at `ghcr.io/cdutsov/overpass-rust`, with a `compose.yaml`.
+- `overpass run planet`, or `run` with the address of an extract, downloads and
+  imports the data at the first start, then serves it and keeps it up to date.
 
 ### Faster
 

@@ -242,7 +242,8 @@ $B --db data/db query -q '[out:json];node[amenity=cafe](50.7,7.1,50.8,7.2);out;'
 $B --db data/db serve --listen 0.0.0.0:8080    # /api/interpreter, /api/status, /api/timestamp
 ```
 
-For a server that stays up to date, run `serve` and `replicate` at the same time. `replicate` downloads
+For a server that stays up to date, run `serve` and `replicate` at the same time, or `run`, which also
+downloads and imports the data at the first start. `replicate` downloads
 new diffs and applies them. `update` applies diff files you already have.
 
 `import` ends with building the areas of multipolygon and boundary relations, and `replicate` and `update`
@@ -261,26 +262,35 @@ request.
 
 ### Docker
 
-In a directory with [`compose.yaml`](compose.yaml):
+One command downloads and imports an extract, serves it on port 8080 and keeps it up to date:
+
+```sh
+docker run -d --name overpass --restart unless-stopped -p 8080:8080 -v overpass:/data \
+  ghcr.io/cdutsov/overpass-rust:0.5 run https://download.geofabrik.de/europe/monaco-latest.osm.pbf
+```
+
+`docker logs -f overpass` shows the progress. A download that breaks off is continued. After a restart the
+container uses the database it has. For the whole world, write `run planet`: this downloads about 100 GB and needs
+about 600 GB of disk space for the import and 210 GB afterwards. The import takes hours on most machines. With
+`-e OVERPASS_IMPORT_MEMORY=16384` it uses 16 GB of memory for sorting instead of 1 GB.
+
+Extracts of Geofabrik name the server with their diffs. For other files, add `--replicate-url` and its address.
+All options of `serve` work after `run` too, for example `--max-timeout 300`.
+
+With [`compose.yaml`](compose.yaml), the database is in `data/db` next to it and belongs to your user:
 
 ```sh
 echo OVERPASS_VERSION=0.5 > .env      # a release, 0.5.1 or later
+echo OVERPASS_SOURCE=planet >> .env   # or the address of an extract
 echo "UID=$(id -u)" >> .env
 echo "GID=$(id -g)" >> .env
 mkdir -p data
-docker compose run --rm -v ".:/import:ro" overpass import /import/region.osm.pbf
-docker compose up -d                  # serve on port 8080 and replicate
+docker compose up -d
 ```
-
-Without a database the server restarts over and over. Run `docker compose down` then, import and start again.
 
 There is no tag `latest`, because the database format can change in a new minor version, and the data then has to
 be converted or imported again. The images are for amd64 only. To update to the newest image of the version in
 `.env`, run `docker compose pull` and `docker compose up -d`.
-
-The database is in `data/db` next to `compose.yaml`. To keep it elsewhere, for example on a larger disk, replace
-`./data` in `compose.yaml` for both services. The containers run as the user in `.env`, or as root when `UID` and
-`GID` are missing there.
 
 To convert a database of version 0.4, put it in `data/db` and run this before `docker compose up -d`:
 
@@ -289,15 +299,6 @@ docker compose run --rm --entrypoint migrate overpass data/db data/db-new &&
 mv data/db data/db-0.4 &&
 mv data/db-new data/db
 ```
-
-With `pid: host` in `compose.yaml`, the containers can see the processes of the host. On an SELinux host, or a
-host without AppArmor, they can also access those of the same user, or all of them when running as root. Ubuntu
-and Debian have AppArmor by default. Without `pid: host`, both programs are process 1 in their containers, and the
-second one fails with `Resource temporarily unavailable`.
-
-To give other options to `serve`, add a `command` to the service `overpass` and repeat the default ones:
-`command: serve --listen 0.0.0.0:8080 --max-timeout 300`. If the imported file does not name a server
-with new diffs, add `--url` and the address to the `command` of `replicate`.
 
 ## Licence
 
