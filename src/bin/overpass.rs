@@ -438,7 +438,7 @@ fn first_import(path: &Path, source: &str) -> Result<()> {
 fn run_replicate(path: &Path, args: &RunArgs) -> Result<()> {
     let url = match &args.replicate_url {
         Some(u) => Some(u.clone()),
-        None => Db::open_read(path, 8)?
+        None => Db::open_read(path, 8, 0)?
             .snapshot()?
             .info("replication_url")?,
     };
